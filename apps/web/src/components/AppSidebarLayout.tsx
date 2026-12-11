@@ -68,7 +68,7 @@ import { registerCommands, registerMenuAction } from "../shortcuts/dispatcher";
 import { resolveThreadRouteRef } from "../threadRoutes";
 import { SharedTooltipTrigger } from "./ui/shared-tooltip";
 
-const MACOS_TRAFFIC_LIGHTS_LEFT_INSET = "var(--desktop-window-controls-inset, 90px)";
+const MACOS_TRAFFIC_LIGHTS_INSET = "var(--desktop-window-controls-inset, 90px)";
 
 function subscribeToViewportWidth(onChange: () => void): () => void {
   window.addEventListener("resize", onChange);
@@ -470,9 +470,13 @@ export function AppSidebarLayout({
     subscribeToWindowFullscreen,
     readWindowFullscreen,
   );
-  const hasWindowControlsLeft = isMacosDesktop && !isWindowFullscreen;
+  const hasMacosTrafficLights = isMacosDesktop && !isWindowFullscreen;
   const windowControlsInsetStyle = (
-    hasWindowControlsLeft ? { "--workspace-controls-left": MACOS_TRAFFIC_LIGHTS_LEFT_INSET } : {}
+    hasMacosTrafficLights
+      ? sidebarPosition === "right"
+        ? { "--workspace-controls-right": MACOS_TRAFFIC_LIGHTS_INSET }
+        : { "--workspace-controls-left": MACOS_TRAFFIC_LIGHTS_INSET }
+      : {}
   ) as CSSProperties;
   const sidebarProviderStyle = {
     "--sidebar-width": `${clampThreadSidebarWidth(sidebarWidth, sidebarMinimumWidth, sidebarMaximumWidth)}px`,
@@ -485,7 +489,6 @@ export function AppSidebarLayout({
       <SidebarProvider
         className="h-dvh! min-h-0!"
         data-panel-animations={routePanelAnimationsActive ? "true" : "false"}
-        data-window-controls-left={hasWindowControlsLeft ? "true" : undefined}
         side={sidebarPosition}
         storageKey="chat_thread_sidebar_open"
         style={sidebarProviderStyle}

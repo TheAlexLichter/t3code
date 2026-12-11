@@ -1038,4 +1038,33 @@ describe("DesktopWindow", () => {
         }
       }),
   );
+
+  it.effect(
+    "moves macOS traffic lights to the right edge and tracks resize when sidebar is on the right",
+    () =>
+      Effect.gen(function* () {
+        const fakeWindow = makeFakeBrowserWindow();
+        const layer = layerTest({
+          window: fakeWindow.window,
+          createCount: yield* Ref.make(0),
+          mainWindow: yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none()),
+          platform: "darwin",
+        });
+
+        yield* Effect.gen(function* () {
+          const desktopWindow = yield* DesktopWindow.DesktopWindow;
+          yield* desktopWindow.createMain;
+
+          yield* desktopWindow.syncSidebarPosition("right");
+          assert.deepEqual(fakeWindow.setWindowButtonPosition.mock.lastCall, [{ x: 1024, y: 19 }]);
+
+          fakeWindow.getBounds.mockReturnValue({ x: 0, y: 0, width: 1320, height: 780 });
+          fakeWindow.windowListeners.get("resize")?.();
+          assert.deepEqual(fakeWindow.setWindowButtonPosition.mock.lastCall, [{ x: 1244, y: 19 }]);
+
+          yield* desktopWindow.syncSidebarPosition("left");
+          assert.deepEqual(fakeWindow.setWindowButtonPosition.mock.lastCall, [{ x: 16, y: 19 }]);
+        }).pipe(Effect.provide(layer));
+      }),
+  );
 });

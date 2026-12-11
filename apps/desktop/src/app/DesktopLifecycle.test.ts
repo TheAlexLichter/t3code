@@ -108,6 +108,7 @@ function layerDesktopWindow(
     revealThreadPopout: () => Effect.void,
     runMainContentsCommand: () => Effect.void,
     syncAppearance: Effect.void,
+    syncSidebarPosition: () => Effect.void,
   });
 }
 

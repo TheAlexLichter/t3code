@@ -16,6 +16,7 @@ import {
   type DatabaseMigrationProgress,
   type DesktopSnapShotEvent,
   DEFAULT_CLIENT_SETTINGS,
+  type SidebarPosition,
 } from "@t3tools/contracts";
 
 import * as DesktopAssets from "../app/DesktopAssets.ts";
@@ -68,6 +69,16 @@ class ContextMenuImageCopyError extends Schema.TaggedError<ContextMenuImageCopyE
 // Match --workspace-topbar-height in apps/web/src/index.css; native macOS buttons stay 14 points at any zoom.
 const WORKSPACE_TOPBAR_HEIGHT = 52;
 const MACOS_WINDOW_BUTTON_RADIUS = 7;
+const MACOS_WINDOW_BUTTONS_EDGE_INSET = 16;
+const MACOS_WINDOW_BUTTONS_WIDTH = 60;
+
+function resolveMacosWindowButtonX(windowWidth: number, sidebarPosition: SidebarPosition): number {
+  if (sidebarPosition !== "right") return MACOS_WINDOW_BUTTONS_EDGE_INSET;
+  return Math.max(
+    MACOS_WINDOW_BUTTONS_EDGE_INSET,
+    Math.round(windowWidth) - MACOS_WINDOW_BUTTONS_EDGE_INSET - MACOS_WINDOW_BUTTONS_WIDTH,
+  );
+}
 
 function parseMailtoAddress(rawUrl: string): Option.Option<string> {
   let url: URL;
@@ -84,10 +95,13 @@ function parseMailtoAddress(rawUrl: string): Option.Option<string> {
   }
 }
 
-function syncMacosWindowButtons(window: Electron.BrowserWindow): void {
+function syncMacosWindowButtons(
+  window: Electron.BrowserWindow,
+  sidebarPosition: SidebarPosition,
+): void {
   if (window.isDestroyed() || window.isFullScreen()) return;
   window.setWindowButtonPosition({
-    x: 16,
+    x: resolveMacosWindowButtonX(window.getBounds().width, sidebarPosition),
     y: Math.round(
       (WORKSPACE_TOPBAR_HEIGHT * window.webContents.getZoomFactor()) / 2 -
         MACOS_WINDOW_BUTTON_RADIUS,
@@ -158,6 +172,7 @@ export class DesktopWindow extends Context.Service<
     readonly revealThreadPopout: (name: string) => Effect.Effect<void>;
     readonly runMainContentsCommand: (command: MainWindowContentsCommand) => Effect.Effect<void>;
     readonly syncAppearance: Effect.Effect<void>;
+    readonly syncSidebarPosition: (position: SidebarPosition) => Effect.Effect<void>;
   }
 >()("@t3tools/desktop/window/DesktopWindow") {}
 
@@ -341,12 +356,20 @@ function concealPendingQuitWindow(
 function getWindowTitleBarOptions(
   shouldUseDarkColors: boolean,
   platform: NodeJS.Platform,
+  options?: {
+    readonly windowWidth?: number;
+    readonly sidebarPosition?: SidebarPosition;
+  },
 ): WindowTitleBarOptions {
   if (platform === "darwin") {
+    const sidebarPosition = options?.sidebarPosition ?? "left";
     return {
       titleBarStyle: "hiddenInset",
       trafficLightPosition: {
-        x: 16,
+        x:
+          sidebarPosition === "right" && options?.windowWidth !== undefined
+            ? resolveMacosWindowButtonX(options.windowWidth, sidebarPosition)
+            : MACOS_WINDOW_BUTTONS_EDGE_INSET,
         y: WORKSPACE_TOPBAR_HEIGHT / 2 - MACOS_WINDOW_BUTTON_RADIUS,
       },
     };
@@ -427,6 +450,7 @@ export const make = Effect.gen(function* () {
     Effect.suspend(() => pendingMainReveals.get(window) ?? electronWindow.reveal(window)),
   );
   let flushMainWindowBounds: Effect.Effect<void> = Effect.void;
+  let sidebarPosition: SidebarPosition = DEFAULT_CLIENT_SETTINGS.sidebarPosition;
   let remoteRequestHeaderOwner: Electron.BrowserWindow | null = null;
   // A thread pop-out is an empty window the main renderer draws into, so it shares that page's
   // process and state. One IPC call from the app's top frame buys one window with that name.
@@ -460,7 +484,7 @@ export const make = Effect.gen(function* () {
     webContents.setZoomLevel(
       direction === "reset" ? 0 : webContents.getZoomLevel() + (direction === "in" ? 0.5 : -0.5),
     );
-    if (environment.platform === "darwin") syncMacosWindowButtons(window);
+    if (environment.platform === "darwin") syncMacosWindowButtons(window, sidebarPosition);
     for (const popout of threadPopouts.values()) {
       popout.webContents.setZoomLevel(webContents.getZoomLevel());
     }
@@ -479,6 +503,12 @@ export const make = Effect.gen(function* () {
     const iconOption = getIconOption(iconPaths, environment.platform);
     const shouldUseDarkColors = yield* electronTheme.shouldUseDarkColors;
     const persistedSettings = yield* desktopSettings.get;
+    const savedClientSettings = yield* clientSettings.get.pipe(
+      Effect.orElseSucceed(() => Option.none()),
+    );
+    if (Option.isSome(savedClientSettings)) {
+      sidebarPosition = savedClientSettings.value.sidebarPosition;
+    }
     const persistedBounds = persistedSettings.mainWindowBounds;
     const displayBoundsResult = yield* Effect.sync(() => {
       try {
@@ -512,7 +542,10 @@ export const make = Effect.gen(function* () {
       backgroundColor: getInitialWindowBackgroundColor(shouldUseDarkColors),
       ...iconOption,
       title: environment.displayName,
-      ...getWindowTitleBarOptions(shouldUseDarkColors, environment.platform),
+      ...getWindowTitleBarOptions(shouldUseDarkColors, environment.platform, {
+        windowWidth: initialBounds.width,
+        sidebarPosition,
+      }),
       webPreferences: {
         preload: environment.preloadPath,
         // Hidden-renderer throttling stalls first paint; re-enable it after the first reveal.
@@ -981,10 +1014,16 @@ export const make = Effect.gen(function* () {
       event.preventDefault();
       window.setTitle(environment.displayName);
     });
-    window.on("resize", scheduleBoundsPersist);
+    const handleBoundsResize = () => {
+      if (environment.platform === "darwin" && sidebarPosition === "right") {
+        syncMacosWindowButtons(window, sidebarPosition);
+      }
+      scheduleBoundsPersist();
+    };
+    window.on("resize", handleBoundsResize);
     window.on("move", scheduleBoundsPersist);
-    window.on("maximize", scheduleBoundsPersist);
-    window.on("unmaximize", scheduleBoundsPersist);
+    window.on("maximize", handleBoundsResize);
+    window.on("unmaximize", handleBoundsResize);
     window.on("close", () => {
       runFork(flushBoundsPersist);
     });
@@ -1000,7 +1039,7 @@ export const make = Effect.gen(function* () {
         window.webContents.send(WINDOW_FULLSCREEN_STATE_CHANNEL, true);
       });
       window.on("leave-full-screen", () => {
-        syncMacosWindowButtons(window);
+        syncMacosWindowButtons(window, sidebarPosition);
         window.webContents.send(WINDOW_FULLSCREEN_STATE_CHANNEL, false);
       });
     }
@@ -1060,7 +1099,7 @@ export const make = Effect.gen(function* () {
       }
       clearDevelopmentLoadRetry();
       developmentLoadRetryIndex = 0;
-      if (environment.platform === "darwin") syncMacosWindowButtons(window);
+      if (environment.platform === "darwin") syncMacosWindowButtons(window, sidebarPosition);
     });
     window.webContents.on(
       "did-fail-load",
@@ -1426,6 +1465,13 @@ export const make = Effect.gen(function* () {
         syncWindowAppearance(window, titleBarOverlay, shouldUseDarkColors, environment.platform),
       );
     }).pipe(Effect.withSpan("desktop.window.syncAppearance")),
+    syncSidebarPosition: Effect.fn("desktop.window.syncSidebarPosition")(function* (position) {
+      sidebarPosition = position;
+      if (environment.platform !== "darwin") return;
+      const window = yield* electronWindow.main;
+      if (Option.isNone(window) || window.value.isDestroyed()) return;
+      syncMacosWindowButtons(window.value, sidebarPosition);
+    }),
   });
 });
 
